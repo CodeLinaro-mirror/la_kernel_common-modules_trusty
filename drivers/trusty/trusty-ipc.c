@@ -648,6 +648,10 @@ static struct tipc_msg_buf *vds_get_txbuf(struct tipc_virtio_dev *vds,
 		timeout = msecs_to_jiffies(timeout);
 		add_wait_queue(&vds->sendq, &wait);
 		for (;;) {
+			mb = _vds_get_txbuf(vds);
+			if (PTR_ERR(mb) != -EAGAIN)
+				break;
+
 			timeout = wait_woken(&wait, TASK_INTERRUPTIBLE,
 					     timeout);
 			if (!timeout) {
@@ -659,10 +663,6 @@ static struct tipc_msg_buf *vds_get_txbuf(struct tipc_virtio_dev *vds,
 				mb = ERR_PTR(-ERESTARTSYS);
 				break;
 			}
-
-			mb = _vds_get_txbuf(vds);
-			if (PTR_ERR(mb) != -EAGAIN)
-				break;
 		}
 		remove_wait_queue(&vds->sendq, &wait);
 	}
