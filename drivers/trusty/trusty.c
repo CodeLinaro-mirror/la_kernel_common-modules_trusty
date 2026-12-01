@@ -119,6 +119,39 @@ s64 trusty_fast_call64(struct device *dev, u64 smcnr, u64 a0, u64 a1, u64 a2)
 EXPORT_SYMBOL(trusty_fast_call64);
 #endif
 
+#if CONFIG_ARM64
+
+static unsigned long trusty_local_irq_disable_before_smc(void)
+{
+	/*
+	 * Callers have already called local_irq_disable(). When pseudo-NMI is
+	 * enabled, that masks interrupts in ICC_PMR_EL1 rather than
+	 * PSTATE.DAIF, which would prevent Trusty from seeing interrupts since
+	 * PMR is not context-switched. Rely on local_daif_save() to both mask
+	 * PSTATE.DAIF and revert any PMR change performed by
+	 * local_irq_disable().
+	 */
+	return local_daif_save();
+}
+
+static void trusty_local_irq_enable_after_smc(unsigned long flags)
+{
+	local_daif_restore(flags);
+}
+
+#else
+
+static unsigned long trusty_local_irq_disable_before_smc(void)
+{
+	return 0;
+}
+
+static void trusty_local_irq_enable_after_smc(unsigned long flags)
+{
+}
+
+#endif
+
 static unsigned long trusty_std_call_inner(struct device *dev,
 					   unsigned long smcnr,
 					   unsigned long a0, unsigned long a1,
@@ -126,6 +159,7 @@ static unsigned long trusty_std_call_inner(struct device *dev,
 {
 	struct trusty_state *s = trusty_get_state(dev);
 	unsigned long ret;
+	unsigned long flags;
 	int retry = 5;
 
 	if (!s)
@@ -134,9 +168,14 @@ static unsigned long trusty_std_call_inner(struct device *dev,
 	dev_dbg(dev, "%s(0x%lx 0x%lx 0x%lx 0x%lx)\n",
 		__func__, smcnr, a0, a1, a2);
 	while (true) {
+		flags = trusty_local_irq_disable_before_smc();
 		ret = smc(s, smcnr, a0, a1, a2);
-		while ((s32)ret == SM_ERR_FIQ_INTERRUPTED)
+		trusty_local_irq_enable_after_smc(flags);
+		while ((s32)ret == SM_ERR_FIQ_INTERRUPTED) {
+			flags = trusty_local_irq_disable_before_smc();
 			ret = smc(s, SMC_SC_RESTART_FIQ, 0, 0, 0);
+			trusty_local_irq_enable_after_smc(flags);
+		}
 		if ((int)ret != SM_ERR_BUSY || !retry)
 			break;
 
@@ -147,32 +186,6 @@ static unsigned long trusty_std_call_inner(struct device *dev,
 
 	return ret;
 }
-
-#if CONFIG_ARM64
-
-static void trusty_local_irq_disable_before_smc(void)
-{
-	local_daif_mask();
-}
-
-static void trusty_local_irq_enable_after_smc(void)
-{
-	local_daif_restore(DAIF_PROCCTX);
-}
-
-#else
-
-static void trusty_local_irq_disable_before_smc(void)
-{
-	local_irq_disable();
-}
-
-static void trusty_local_irq_enable_after_smc(void)
-{
-	local_irq_enable();
-}
-
-#endif
 
 static unsigned long trusty_std_call_helper(struct device *dev,
 					    unsigned long smcnr,
@@ -187,7 +200,7 @@ static unsigned long trusty_std_call_helper(struct device *dev,
 		return SM_ERR_INVALID_PARAMETERS;
 
 	while (true) {
-		trusty_local_irq_disable_before_smc();
+		local_irq_disable();
 
 		/* tell Trusty scheduler what the current priority is */
 		WARN_ON_ONCE(current->policy != SCHED_NORMAL);
@@ -215,7 +228,7 @@ static unsigned long trusty_std_call_helper(struct device *dev,
 			 */
 			trusty_enqueue_nop(dev, NULL);
 		}
-		trusty_local_irq_enable_after_smc();
+		local_irq_enable();
 
 		if ((int)ret != SM_ERR_BUSY)
 			break;
