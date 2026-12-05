@@ -311,6 +311,26 @@ static int vds_get_list_to_unmap(struct tipc_virtio_dev *vds,
 	list_cut_position(&tmp_cut, list, tmp_list);
 	list_splice_tail(&tmp_cut, list_to_unmap);
 
+	/*
+	 * The tx buffers have a separate counter of total buffers that is used
+	 * to limit the total number of buffers that can be allocated. If the
+	 * list we removed the buffers from is the free_buf_list, then we need
+	 * to update the msg_buf_cnt counter to reflect the number of buffers we
+	 * have removed. Otherwise we may end up in a state where there are no tx
+	 * buffers left but new buffers won't be allocated because msg_buf_cnt
+	 * is still at msg_buf_max_cnt.
+	 */
+	if (list == &vds->free_buf_list) {
+		if (vds->msg_buf_cnt < actual_cnt) {
+			dev_warn(&vds->vdev->dev,
+				 "msg_buf_cnt is %u but actual_cnt is %d\n",
+				 vds->msg_buf_cnt, actual_cnt);
+			vds->msg_buf_cnt = 0;
+		} else {
+			vds->msg_buf_cnt -= actual_cnt;
+		}
+	}
+
 	return actual_cnt;
 }
 
